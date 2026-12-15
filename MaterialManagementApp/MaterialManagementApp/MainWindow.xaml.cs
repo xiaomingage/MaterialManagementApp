@@ -55,6 +55,16 @@ public sealed partial class MainWindow : Window
         TrayIconManager.Instance.SetEnabled(true);
         AppWindow.Closing += OnAppWindowClosing;
 
+        // 最小窗口尺寸：使用 WindowsAppSDK 1.4+ 的 OverlappedPresenter.PreferredMinimumWidth/Height
+        // 由 OS 层面直接拦截拖动，不触发 SizeChanged，用户看不到抖动。
+        // 1100 宽 = NavigationView OpenPaneLength 240 + 内容区 860，够塞下三段工具栏 + DataGrid；
+        // 700 高够放查询面板 + 工具栏 + 至少 3 行 DataGrid + 合计 + 分页 + 状态栏。
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter overlapped)
+        {
+            overlapped.PreferredMinimumWidth = 1100;
+            overlapped.PreferredMinimumHeight = 700;
+        }
+
         ContentFrame.Navigate(typeof(DashboardPage));
 
         // 设置保存后需要立刻把主题应用到根元素，否则用户要重启才能看到效果

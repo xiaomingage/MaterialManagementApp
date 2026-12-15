@@ -48,14 +48,20 @@ public partial class MaterialLedgerViewModel : ObservableObject
     /// <summary>勾选列状态集合：勾选行的 Id 集合，供批量修改使用。</summary>
     public HashSet<int> CheckedIds { get; } = new();
 
-    /// <summary>是否存在勾选行：控制「批量修改 / 删除选中」按钮显隐。</summary>
+    /// <summary>是否存在已入库勾选行（Id != 0）：批量修改按钮只对已入库行生效。</summary>
+    [ObservableProperty]
+    private bool _hasCheckedSavedRows;
+
+    /// <summary>是否存在任意勾选行（含草稿）：删除选中按钮生效条件。</summary>
     [ObservableProperty]
     private bool _hasCheckedRows;
 
     /// <summary>勾选行数量变化事件：页面据此显示/隐藏「批量修改」按钮。</summary>
     public event EventHandler? CheckedCountChanged;
 
-    /// <summary>行勾选变化时由页面调用：维护勾选 Id 集合并刷新批量按钮可见性。</summary>
+    /// <summary>行勾选变化时由页面调用：维护勾选 Id 集合并刷新批量按钮可见性。
+    /// 草稿行（Id==0）不进 CheckedIds（仅用于写库/查库），但要让 HasCheckedRows 为 true，
+    /// 保证只勾草稿行时「删除选中」按钮依然可点。</summary>
     /// <param name="row">勾选状态刚发生变化的行。</param>
     public void SyncCheckedRow(MaterialLedger row)
     {
@@ -71,7 +77,9 @@ public partial class MaterialLedgerViewModel : ObservableObject
             }
         }
 
-        HasCheckedRows = CheckedIds.Count > 0;
+        // HasCheckedRows 看表格里实际勾了几行（含草稿），HasCheckedSavedRows 只看已入库行
+        HasCheckedRows = Ledgers.Any(r => r.IsChecked);
+        HasCheckedSavedRows = Ledgers.Any(r => r.IsChecked && r.Id != 0);
         CheckedCountChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -234,6 +242,7 @@ public partial class MaterialLedgerViewModel : ObservableObject
             // 新页数据替换旧页：清空勾选状态与批量按钮，避免引用已移出集合的行
             CheckedIds.Clear();
             HasCheckedRows = false;
+            HasCheckedSavedRows = false;
 
             StatusMessage = IsFilterActive
                 ? $"已加载 {Ledgers.Count} 条台账（筛选已启用）。"
@@ -591,79 +600,75 @@ public partial class MaterialLedgerViewModel : ObservableObject
         }
     }
 
-    /// <summary>删除指定行：从集合移除并同步删除数据库记录。</summary>
-    /// <param name="row">表格中被点击「删除」的记录。</param>
-    [RelayCommand]
-    public void DeleteRow(MaterialLedger? row)
+    /// <summary>
+    /// 批量删除勾选行：已入库行（Id != 0）走软删除 + 登记撤销；
+    /// 草稿行（Id == 0）直接从集合移除，不进数据库、不进撤销集合。
+    /// </summary>
+    /// <returns>已入库行删除数量与草稿行移除数量的元组，共 0 时表示无实际删除。</returns>
+    public (int savedCount, int draftCount) DeleteCheckedRows()
     {
-        if (row is null)
-        {
-            return;
-        }
+        var allChecked = Ledgers.Where(r => r.IsChecked).ToList();
+        var saved = allChecked.Where(r => r.Id != 0).ToList();
+        var drafts = allChecked.Where(r => r.Id == 0).ToList();
 
-        try
+        // 草稿行直接从集合移除，不走数据库
+        foreach (var row in drafts)
         {
-            // 先解绑合计订阅再移出集合，避免残留事件引用导致内存泄漏与重复重算
             DetachTotalsTracking(row);
             Ledgers.Remove(row);
+        }
 
-            // Id 为 0 表示尚未落库的行，此时无需访问数据库
-            if (row.Id != 0)
-            {
-                DatabaseService.Instance.DeleteMaterialLedger(row.Id);
-                // 记录本次删除的主键，供「撤销」恢复；新一轮删除覆盖上一轮
-                _lastDeletedIds.Clear();
-                _lastDeletedIds.Add(row.Id);
-                Deleted?.Invoke(this, _lastDeletedIds);
-            }
-
+        if (saved.Count == 0)
+        {
             RecalculateTotals();
-            StatusMessage = row.Id != 0 ? "已删除，可点击右下角提示撤销。" : "已移除未保存行。";
-            _logger.LogInformation("软删除物料台账成功，Id={Id}。", row.Id);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "删除物料台账失败，Id={Id}。", row.Id);
-            StatusMessage = $"删除失败：{ex.Message}";
-        }
-    }
-
-    /// <summary>批量软删除勾选行：统一打删除标记，支持一次撤销全部。</summary>
-    /// <returns>实际删除的已入库行数。</returns>
-    public int DeleteCheckedRows()
-    {
-        var targets = Ledgers.Where(r => r.IsChecked && r.Id != 0).ToList();
-        if (targets.Count == 0)
-        {
-            return 0;
+            // 清理已移除草稿行的勾选残留：CheckedIds 不含草稿 Id，只需要刷新批量按钮状态
+            HasCheckedRows = false;
+            HasCheckedSavedRows = false;
+            ClearChecked(); // 遍历 Ledgers 清 IsChecked（草稿已 Remove 不在集合，不会出错）+ 刷新通知
+            StatusMessage = drafts.Count > 0
+                ? $"已移除 {drafts.Count} 条未保存行。"
+                : "请先勾选要删除的行。";
+            return (0, drafts.Count);
         }
 
         try
         {
-            foreach (var row in targets)
+            foreach (var row in saved)
             {
                 DetachTotalsTracking(row);
                 Ledgers.Remove(row);
             }
 
-            var ids = targets.Select(r => r.Id).ToList();
+            var ids = saved.Select(r => r.Id).ToList();
             DatabaseService.Instance.DeleteMaterialLedgers(ids);
 
             _lastDeletedIds.Clear();
             _lastDeletedIds.AddRange(ids);
             Deleted?.Invoke(this, ids);
 
+            // 批量删除完成必须清勾选：CheckedIds 仍指向已 Remove 的 saved 行，
+            // HasCheckedRows/HasCheckedSavedRows 也不会因 Ledgers.Remove 自动刷新，
+            // 不清会导致"批量修改"按钮继续亮着、UpdateChecked 仍可对已删行执行 UPDATE
+            ClearChecked();
+
             RecalculateTotals();
-            StatusMessage = $"已删除 {ids.Count} 条，可点击右下角提示撤销。";
-            _logger.LogInformation("批量软删除物料台账 {Count} 条：{Ids}", ids.Count, string.Join(",", ids));
-            return ids.Count;
+            if (drafts.Count > 0)
+            {
+                StatusMessage = $"已删除 {ids.Count} 条记录（可撤销），同时移除 {drafts.Count} 条未保存行。";
+            }
+            else
+            {
+                StatusMessage = $"已删除 {ids.Count} 条，可点击右下角提示撤销。";
+            }
+            _logger.LogInformation("批量软删除物料台账 {Count} 条（含 {DraftCount} 条草稿）：{Ids}", ids.Count, drafts.Count, string.Join(",", ids));
+            return (ids.Count, drafts.Count);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "批量删除物料台账失败。");
             StatusMessage = $"删除失败：{ex.Message}";
-            Load();
-            return 0;
+            Load(); // Load 内部有 CheckedIds.Clear() + HasCheckedRows/HasCheckedSavedRows = false
+            return (0, drafts.Count);
         }
     }
 
@@ -707,6 +712,8 @@ public partial class MaterialLedgerViewModel : ObservableObject
             row.IsChecked = false;
         }
 
+        HasCheckedRows = false;
+        HasCheckedSavedRows = false;
         CheckedCountChanged?.Invoke(this, EventArgs.Empty);
     }
 

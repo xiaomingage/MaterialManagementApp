@@ -266,40 +266,6 @@ public sealed partial class MaterialLedgerPage : Page
             : null;
     }
 
-    /// <summary>行内「删除」：未入库的草稿行直接移除；已入库行二次确认后从集合与数据库中删除。</summary>
-    /// <param name="sender">被点击的按钮。</param>
-    /// <param name="e">路由事件参数。</param>
-    private async void OnDeleteRowClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { DataContext: MaterialLedger row })
-        {
-            return;
-        }
-
-        // 草稿行没有历史数据，直接移除不打扰确认
-        if (row.IsNewRow)
-        {
-            ViewModel.DeleteRow(row);
-            return;
-        }
-
-        var dialog = new ContentDialog
-        {
-            // WinUI 3 的对话框必须指定 XamlRoot，否则 ShowAsync 会抛异常
-            XamlRoot = XamlRoot,
-            Title = "确认删除",
-            Content = $"确定删除物资「{row.MaterialName}」（{row.EntryDate}）的台账记录吗？删除后可在右下角提示中撤销。",
-            PrimaryButtonText = "删除",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            ViewModel.DeleteRow(row);
-        }
-    }
-
     /// <summary>勾选列点击：把行的勾选状态同步给视图模型（勾选 Id 集合 + 批量按钮显隐）。</summary>
     /// <param name="sender">被点击的复选框（DataContext 为该行）。</param>
     /// <param name="e">路由事件参数。</param>
@@ -311,14 +277,21 @@ public sealed partial class MaterialLedgerPage : Page
         }
     }
 
-    /// <summary>「批量修改」弹窗：选择目标字段（项目部/期数/经办人），填入统一的新值后一键改写所有勾选行。</summary>
+    /// <summary>「批量修改」弹窗：选择目标字段（项目部/期数/经办人），填入统一的新值后一键改写所有已入库勾选行。
+    /// 草稿行（Id==0）不写库、不进批量修改；弹窗标题与完成提示会显式告知已忽略的未保存行数。</summary>
     /// <param name="sender">事件源。</param>
     /// <param name="e">路由事件参数。</param>
     private async void OnBatchUpdateClick(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.CheckedIds.Count == 0)
+        // 按 ViewModel.HasCheckedSavedRows（只看 Id!=0）按钮已灰显，这里只防御式再兜一次
+        var allChecked = ViewModel.Ledgers.Where(r => r.IsChecked).ToList();
+        var savedChecked = ViewModel.CheckedIds.ToList(); // 已过滤 Id!=0
+        var draftIgnored = allChecked.Count - savedChecked.Count;
+
+        if (savedChecked.Count == 0)
         {
-            ViewModel.StatusMessage = "请先勾选要修改的行。";
+            // 全是草稿行或未勾选：按钮因 HasCheckedSavedRows=false 已灰显，此处是防御式兜底
+            ViewModel.StatusMessage = "请先勾选要修改的已入库记录。";
             return;
         }
 
@@ -355,7 +328,9 @@ public sealed partial class MaterialLedgerPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"批量修改 {ViewModel.CheckedIds.Count} 条记录",
+            Title = draftIgnored > 0
+                ? $"批量修改 {savedChecked.Count} 条已入库记录（已忽略 {draftIgnored} 条未保存行）"
+                : $"批量修改 {savedChecked.Count} 条记录",
             Content = panel,
             PrimaryButtonText = "应用",
             CloseButtonText = "取消",
@@ -375,26 +350,50 @@ public sealed partial class MaterialLedgerPage : Page
         };
 
         var affected = ViewModel.UpdateChecked(field, value);
-        ViewModel.StatusMessage = $"批量修改完成，更新 {affected} 条记录。";
+        ViewModel.StatusMessage = draftIgnored > 0
+            ? $"批量修改完成，更新 {affected} 条；已忽略 {draftIgnored} 条未保存行。"
+            : $"批量修改完成，更新 {affected} 条记录。";
     }
 
-    /// <summary>「删除选中」：二次确认后批量软删除勾选行，删除后弹撤销 Toast。</summary>
+    /// <summary>
+    /// 「删除选中」：
+    ///   - 已入库行 → 软删除 + 撤销 Toast（保持原逻辑）；
+    ///   - 草稿行 → 直接移除，不进数据库、不撤销；
+    ///   - 两类同时存在 → 一次确认弹窗说明两类数量；
+    ///   - 只有草稿行 → 跳过确认直接移除。
+    /// </summary>
     /// <param name="sender">事件源。</param>
     /// <param name="e">路由事件参数。</param>
     private async void OnDeleteCheckedClick(object sender, RoutedEventArgs e)
     {
-        var count = ViewModel.CheckedIds.Count;
-        if (count == 0)
+        var allChecked = ViewModel.Ledgers.Where(r => r.IsChecked).ToList();
+        if (allChecked.Count == 0)
         {
             ViewModel.StatusMessage = "请先勾选要删除的行。";
             return;
         }
 
+        var savedCount = allChecked.Count(r => r.Id != 0);
+        var draftCount = allChecked.Count(r => r.Id == 0);
+
+        // 只有草稿行：不走数据库、不弹撤销，直接移除即可，无需确认
+        if (savedCount == 0)
+        {
+            ViewModel.DeleteCheckedRows();
+            return;
+        }
+
+        var content = draftCount switch
+        {
+            0 => $"确定删除勾选的 {savedCount} 条已入库台账记录吗？删除后可在右下角提示中一次性撤销。",
+            _ => $"将删除 {savedCount} 条已入库记录（可撤销）和 {draftCount} 条未保存行（不可撤销），是否继续？"
+        };
+
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = "确认删除",
-            Content = $"确定删除勾选的 {count} 条台账记录吗？删除后可在右下角提示中一次性撤销。",
+            Content = content,
             PrimaryButtonText = "删除",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
