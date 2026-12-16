@@ -32,6 +32,7 @@ OcrCache/
 /installer/
 /publish/
 **/installer/output/
+**/installer/publish/
 
 # ===== Python（OCR 批处理工具）=====
 __pycache__/

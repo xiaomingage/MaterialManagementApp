@@ -3,6 +3,20 @@
 本文件记录 MaterialManagementApp 的全部功能与界面变更。
 规范：每条记录包含日期（YYYY-MM-DD）、版本号（小改动递增修订号，大功能递增次版本号）、变更类型（新增 / 优化 / 修复 / 删除）、变更描述。每次完成功能修改或界面调整后必须同步更新本文件。
 
+## [v1.11.3] - 2026-12-16（修复：台账页分隔线资源键缺失导致启动/切页崩溃）
+
+本次为紧急修复版本，不涉及数据库结构变更，可直接覆盖安装。
+
+### 修复
+- 修复打开台账明细等页面时弹出 XamlParseException「Cannot find a Resource with the Name/Key SystemStrokeColorSecondaryBrush」的问题
+- 台账工具栏两处分隔线改用项目自定义笔刷 DividerStrokeColorDefaultBrush，不再引用系统主题键
+- DesignTokens 的 Default / Light / Dark 三套主题字典统一补齐 SystemStrokeColorSecondaryBrush 兜底映射，其他位置误引用时不再崩溃
+- 全量核查项目引用的 43 个资源键，确认仅此一个在 Windows App SDK 中不存在，其余系统笔画刷与文字样式键均已确认可用
+
+### 兼容性
+- 版本号升至 1.11.3（csproj 与两份 setup.iss 同步）
+- 数据库结构与 AppId 均未变更，覆盖安装后配置与数据不受影响
+
 ## [v1.11.2] - 2026-12-15（优化：台账页工具栏重排 / 批量删除扩展草稿行 / 多项修复）
 
 本次为体验优化版本，不涉及数据库结构变更，可直接覆盖安装。
