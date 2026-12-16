@@ -65,6 +65,9 @@ public sealed partial class MainWindow : Window
             overlapped.PreferredMinimumHeight = 700;
         }
 
+        // 页面级异常隔离：Frame 内部捕获的页面构造/XAML 解析异常走 NavigationFailed，
+        // 不让单个坏页面拖垮整个外壳
+        ContentFrame.NavigationFailed += OnContentFrameNavigationFailed;
         ContentFrame.Navigate(typeof(DashboardPage));
 
         // 设置保存后需要立刻把主题应用到根元素，否则用户要重启才能看到效果
@@ -155,7 +158,70 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        ContentFrame.Navigate(pageType, title);
+        try
+        {
+            ContentFrame.Navigate(pageType, title);
+        }
+        catch (Exception ex)
+        {
+            ShowPageLoadError(pageType, ex);
+        }
+    }
+
+    /// <summary>Frame 内部的导航失败回调：页面构造或 XAML 解析异常在此被隔离。</summary>
+    private void OnContentFrameNavigationFailed(object sender, Microsoft.UI.Xaml.Navigation.NavigationFailedEventArgs e)
+    {
+        e.Handled = true;
+        ShowPageLoadError(e.SourcePageType, e.Exception);
+    }
+
+    /// <summary>
+    /// 页面级异常隔离：单个页面 XAML 解析失败或构造函数抛异常时，
+    /// 只在内容区显示错误提示，不中断应用——左侧导航仍可继续切换到其他模块。
+    /// </summary>
+    /// <param name="pageType">加载失败的页面类型。</param>
+    /// <param name="ex">页面加载过程中捕获到的异常。</param>
+    private void ShowPageLoadError(Type pageType, Exception ex)
+    {
+        _logger.LogError(ex, "页面 {Page} 加载失败，已隔离。", pageType.Name);
+        CrashReporter.Report(ex, $"页面加载（{pageType.Name}）");
+
+        var panel = new StackPanel
+        {
+            Spacing = 12,
+            Padding = new Thickness(32),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = "页面加载失败",
+            FontSize = 22,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"{pageType.Name} 未能加载，该模块已隔离，其他模块仍可正常使用。",
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 560
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"错误信息：{ex.Message}",
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 560,
+            Opacity = 0.75
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"详细堆栈：{CrashReporter.LogFilePath}",
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 560,
+            Opacity = 0.75
+        });
+
+        ContentFrame.Content = panel;
     }
 
     /// <summary>
@@ -242,6 +308,19 @@ public sealed partial class MainWindow : Window
                 OcrGaugeText.Text = aiLimit > 0
                     ? $"OCR·{settings.AiProvider} 今日 {stats.AiTodayCalls} · 本月 {stats.AiMonthCalls} / {FormatQuota(aiLimit)}"
                     : $"OCR·{settings.AiProvider} 今日 {stats.AiTodayCalls} · 本月 {stats.AiMonthCalls}";
+
+                // 在线 AI 额度同样给超额/接近上限的文字提醒
+                if (aiLimit > 0)
+                {
+                    if (stats.AiMonthCalls >= aiLimit)
+                    {
+                        OcrGaugeText.Text += "（已超额）";
+                    }
+                    else if (stats.AiMonthCalls * 100.0 / aiLimit >= 85)
+                    {
+                        OcrGaugeText.Text += "（接近上限）";
+                    }
+                }
             }
             else
             {
@@ -264,6 +343,16 @@ public sealed partial class MainWindow : Window
                     : percent >= 60
                         ? Windows.UI.Color.FromArgb(255, 245, 158, 11)
                         : Windows.UI.Color.FromArgb(255, 100, 116, 139));
+
+                // 除颜色外再给文字提醒：超额与接近上限的处置动作不同
+                if (stats.MapMonthLoads >= quota)
+                {
+                    MapGaugeText.Text += "（已超额）";
+                }
+                else if (percent >= 85)
+                {
+                    MapGaugeText.Text += "（接近上限）";
+                }
             }
             else
             {
@@ -307,6 +396,14 @@ public sealed partial class MainWindow : Window
             var logCount = DatabaseService.Instance.ExecuteScalarCount("SELECT COUNT(*) FROM WorkLog;");
 
             StatusText.Text = $"数据库：{fileName}　|　台账 {ledgerCount} 条　|　工作日志 {logCount} 条";
+
+            // 悬停显示数据库完整路径与体积，便于现场确认「当前用的是哪个库」
+            var tooltip = string.IsNullOrWhiteSpace(databasePath)
+                ? "数据库尚未初始化"
+                : File.Exists(databasePath)
+                    ? $"数据库：{databasePath}\n大小：{new FileInfo(databasePath).Length / 1024.0 / 1024.0:F1} MB"
+                    : $"数据库：{databasePath}\n（文件不存在）";
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(StatusText, tooltip);
         }
         catch (Exception ex)
         {

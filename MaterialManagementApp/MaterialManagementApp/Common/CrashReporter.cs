@@ -24,6 +24,9 @@ public static class CrashReporter
     /// <summary>连续崩溃上限：超过则交给默认行为终止进程。</summary>
     private const int MaxConsecutiveCrashes = 5;
 
+    /// <summary>Crash.log 体积上限（1 MB）：超过后轮转为 Crash.log.1，避免长期运行无限增长。</summary>
+    private const long MaxLogBytes = 1024 * 1024;
+
     /// <summary>Crash.log 所在目录（首次使用时确定并缓存）。</summary>
     private static string? _logDirectory;
 
@@ -87,11 +90,36 @@ public static class CrashReporter
             {
                 Directory.CreateDirectory(dir);
             }
+            RotateIfTooLarge(path);
             File.AppendAllText(path, sb.ToString(), Encoding.UTF8);
         }
         catch
         {
             // Crash.log 写入失败（磁盘满/权限）不能再抛异常，吞掉以保证主流程继续
+        }
+    }
+
+    /// <summary>Crash.log 超过上限时就地轮转：当前文件改名为 .1（覆盖旧 .1），保持最多两份。</summary>
+    private static void RotateIfTooLarge(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length < MaxLogBytes)
+            {
+                return;
+            }
+
+            var archive = path + ".1";
+            if (File.Exists(archive))
+            {
+                File.Delete(archive);
+            }
+            File.Move(path, archive);
+        }
+        catch
+        {
+            // 轮转失败不能让写日志的主流程失败，继续追加
         }
     }
 
@@ -124,10 +152,20 @@ public static class CrashReporter
                             XamlRoot = xamlRoot,
                             Title = "发生错误",
                             Content = detail,
+                            PrimaryButtonText = "复制错误详情",
+                            SecondaryButtonText = "打开日志位置",
                             CloseButtonText = "确定",
                             DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close
                         };
-                        await dialog.ShowAsync();
+                        var choice = await dialog.ShowAsync();
+                        if (choice == Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary)
+                        {
+                            CopyToClipboard(detail);
+                        }
+                        else if (choice == Microsoft.UI.Xaml.Controls.ContentDialogResult.Secondary)
+                        {
+                            OpenLogFolder();
+                        }
                     }
                     catch
                     {
@@ -144,6 +182,39 @@ public static class CrashReporter
         if (!fired)
         {
             ShowFallbackDialog(detail);
+        }
+    }
+
+    /// <summary>把错误详情复制到剪贴板，方便用户直接粘贴给维护人员。</summary>
+    private static void CopyToClipboard(string text)
+    {
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+        catch
+        {
+            // 剪贴板被占用或当前线程不支持，静默失败
+        }
+    }
+
+    /// <summary>在资源管理器中选中 Crash.log，便于用户查看/打包反馈。</summary>
+    private static void OpenLogFolder()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"/select,\"{LogFilePath}\"",
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // 资源管理器启动失败时不影响主流程
         }
     }
 

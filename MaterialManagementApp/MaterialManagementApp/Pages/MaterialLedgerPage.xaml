@@ -304,11 +304,11 @@
                 HorizontalAlignment="Center"
                 Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             <TextBlock
-                Text="暂无台账记录"
+                Text="{x:Bind ViewModel.EmptyStateTitle, Mode=OneWay}"
                 Style="{ThemeResource BodyStrongTextBlockStyle}"
                 HorizontalAlignment="Center" />
             <TextBlock
-                Text="点击上方「新增」按钮录入第一条记录，也可以使用「导入单据 / OCR 识别」批量导入。"
+                Text="{x:Bind ViewModel.EmptyStateHint, Mode=OneWay}"
                 Style="{ThemeResource CaptionTextBlockStyle}"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 HorizontalAlignment="Center"

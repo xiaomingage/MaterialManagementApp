@@ -194,6 +194,27 @@ public partial class MaterialLedgerViewModel : ObservableObject
         || EndDate.HasValue
         || !string.Equals(SelectedMaterialName, AllMaterialNames, StringComparison.Ordinal);
 
+    /// <summary>空状态标题：区分「还没录入数据」与「筛选后无匹配结果」。</summary>
+    public string EmptyStateTitle => IsFilterActive ? "没有符合条件的记录" : "暂无台账记录";
+
+    /// <summary>空状态引导文案：筛选无结果时提示调整条件，否则提示新增/导入。</summary>
+    public string EmptyStateHint => IsFilterActive
+        ? "当前筛选条件下没有匹配数据，可调整日期范围或物资名称，或点击「重置」清空筛选。"
+        : "点击上方「新增」按钮录入第一条记录，也可以使用「导入单据 / OCR 识别」批量导入。";
+
+    /// <summary>筛选条件变化后刷新空状态文案（数据本身由查询命令重新加载）。</summary>
+    private void NotifyEmptyStateChanged()
+    {
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateHint));
+    }
+
+    partial void OnStartDateChanged(DateTimeOffset? value) => NotifyEmptyStateChanged();
+
+    partial void OnEndDateChanged(DateTimeOffset? value) => NotifyEmptyStateChanged();
+
+    partial void OnSelectedMaterialNameChanged(string value) => NotifyEmptyStateChanged();
+
     /// <summary>
     /// 按当前筛选条件从数据库分页加载台账记录，刷新物资名称下拉选项并重算合计。
     /// 先统计总条数求出总页数，再按当前页取一页数据；合计仍按当前页已加载的行计算。
