@@ -31,6 +31,9 @@
             <SolidColorBrush x:Key="AppCardHoverBrush" Color="#F2F3F5" />
             <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#E5E6E8" />
             <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush" Color="#E5E6E8" />
+            <!-- 兜底：SystemStrokeColorSecondaryBrush 是 Win11 22H2+ 系统主题 Key，
+                 Win10 或系统字典加载顺序异常时不存在；映射到项目分隔线笔刷，浅/深主题自动跟随 -->
+            <StaticResource x:Key="SystemStrokeColorSecondaryBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
             <!-- DataGrid 极浅灰细网格线 -->
             <SolidColorBrush x:Key="AppDataGridGridLineBrush" Color="#E8E9EB" />
             <!-- DataGrid 表头：浅灰底，hover/按下轻微加深 -->
@@ -79,6 +82,9 @@
             <SolidColorBrush x:Key="AppCardHoverBrush" Color="#F2F3F5" />
             <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#E5E6E8" />
             <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush" Color="#E5E6E8" />
+            <!-- 兜底：SystemStrokeColorSecondaryBrush 是 Win11 22H2+ 系统主题 Key，
+                 Win10 或系统字典加载顺序异常时不存在；映射到项目分隔线笔刷，浅/深主题自动跟随 -->
+            <StaticResource x:Key="SystemStrokeColorSecondaryBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
             <!-- DataGrid 极浅灰细网格线 -->
             <SolidColorBrush x:Key="AppDataGridGridLineBrush" Color="#E8E9EB" />
             <!-- DataGrid 表头：浅灰底，hover/按下轻微加深 -->
@@ -130,6 +136,8 @@
             <SolidColorBrush x:Key="AppCardHoverBrush" Color="#2A2A2F" />
             <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#222226" />
             <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush" Color="#26262A" />
+            <!-- 兜底：SystemStrokeColorSecondaryBrush（Win11 22H2+）缺失防御，深色映射到项目分隔线 -->
+            <StaticResource x:Key="SystemStrokeColorSecondaryBrush" ResourceKey="DividerStrokeColorDefaultBrush" />
             <!-- DataGrid 深灰细网格线（极低对比） -->
             <SolidColorBrush x:Key="AppDataGridGridLineBrush" Color="#2B2B30" />
             <Color x:Key="AppHeaderBackgroundColor">#252529</Color>

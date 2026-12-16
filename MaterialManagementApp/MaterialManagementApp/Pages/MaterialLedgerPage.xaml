@@ -103,7 +103,7 @@
                         Style="{ThemeResource AccentButtonStyle}" />
                 </StackPanel>
 
-                <Border Width="1" Height="28" Background="{ThemeResource SystemStrokeColorSecondaryBrush}" />
+                <Border Width="1" Height="28" Background="{StaticResource DividerStrokeColorDefaultBrush}" />
 
                 <!-- 分组 2：数据操作 -->
                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -113,7 +113,7 @@
                     <Button Content="批量扫描识别" Click="OnBatchOcrImportClick" />
                 </StackPanel>
 
-                <Border Width="1" Height="28" Background="{ThemeResource SystemStrokeColorSecondaryBrush}" />
+                <Border Width="1" Height="28" Background="{StaticResource DividerStrokeColorDefaultBrush}" />
 
                 <!-- 分组 3：批量操作（仅对勾选行生效）
                      ToolTipService.ToolTip 挂在外层 Border 上，确保按钮 IsEnabled=false 时仍能触发 Tooltip。
