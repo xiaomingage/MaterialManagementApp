@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using MaterialManagementApp.Models;
 using MaterialManagementApp.Services;
@@ -39,6 +40,9 @@ public sealed partial class SettingsPage : Page
     {
         // 取色器初值由 AccentPickerColor 绑定自动同步；分类切换由 SelectedSection 驱动，
         // 页面加载后无需任何代码干预（模板内控件不再生成页面字段）
+
+        // 存储占用统计涉及目录枚举，放到后台线程刷新，避免网络盘/外置盘卡住页面加载
+        _ = RefreshPhotoStatsAsync();
     }
 
     /// <summary>经纬度输入框失焦后立即解析并显示结果。</summary>
@@ -455,6 +459,160 @@ public sealed partial class SettingsPage : Page
         {
             ViewModel.ApplyDeptPhaseTableToggle(table);
         }
+    }
+
+    // ==================== 图片归档与空间优化 ====================
+
+    /// <summary>立即归档：把待归档原图按月 + 工点打包，并做包内 SHA256 校验。</summary>
+    /// <param name="sender">「立即归档」按钮。</param>
+    /// <param name="e">路由事件参数。</param>
+    private async void OnArchivePhotosNowClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button)
+        {
+            return;
+        }
+
+        button.IsEnabled = false;
+        try
+        {
+            ViewModel.PhotoArchiveStatus = "正在归档…";
+            var result = await Task.Run(() => PhotoArchiveService.Instance.ArchivePendingAsync());
+
+            if (result.Error is not null)
+            {
+                ViewModel.PhotoArchiveStatus = $"归档失败：{result.Error}";
+            }
+            else if (result.Scanned == 0)
+            {
+                ViewModel.PhotoArchiveStatus = "没有待归档的照片。";
+            }
+            else
+            {
+                var summary =
+                    $"归档完成：待处理 {result.Scanned} 张，成功 {result.Packaged} 张，失败 {result.Failed} 张，" +
+                    $"新生成 {result.Packages} 个包（{SettingsViewModel.FormatBytes(result.Bytes)}）。";
+                if (result.Messages.Count > 0)
+                {
+                    summary += $" {string.Join("；", result.Messages.Take(3))}";
+                }
+
+                ViewModel.PhotoArchiveStatus = summary;
+            }
+        }
+        catch (Exception ex)
+        {
+            ViewModel.PhotoArchiveStatus = $"归档异常：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            await RefreshPhotoStatsAsync();
+        }
+    }
+
+    /// <summary>立即清理：仅删除「已校验 + 超过保留天数」的原图，删除前逐张复核哈希。</summary>
+    /// <param name="sender">「立即清理」按钮。</param>
+    /// <param name="e">路由事件参数。</param>
+    private async void OnCleanupPhotosNowClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button)
+        {
+            return;
+        }
+
+        button.IsEnabled = false;
+        try
+        {
+            ViewModel.PhotoArchiveStatus = "正在校验并清理过期原图…";
+            var result = await Task.Run(() => PhotoArchiveService.Instance.CleanupExpiredOriginalsAsync());
+
+            if (result.Error is not null)
+            {
+                ViewModel.PhotoArchiveStatus = $"清理失败：{result.Error}";
+            }
+            else if (result.Candidates == 0)
+            {
+                ViewModel.PhotoArchiveStatus = "没有达到保留期且已校验的原图，无需清理。";
+            }
+            else
+            {
+                var summary =
+                    $"清理完成：候选 {result.Candidates} 张，删除 {result.Deleted} 张，释放 " +
+                    $"{SettingsViewModel.FormatBytes(result.FreedBytes)}，保留 {result.Skipped} 张（校验未过或安全开关）。";
+                if (result.Messages.Count > 0)
+                {
+                    summary += $" {string.Join("；", result.Messages.Take(3))}";
+                }
+
+                ViewModel.PhotoArchiveStatus = summary;
+            }
+        }
+        catch (Exception ex)
+        {
+            ViewModel.PhotoArchiveStatus = $"清理异常：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            await RefreshPhotoStatsAsync();
+        }
+    }
+
+    /// <summary>校验归档：逐张比对归档包内条目哈希，异常项会在提示与日志中列出。</summary>
+    /// <param name="sender">「校验归档」按钮。</param>
+    /// <param name="e">路由事件参数。</param>
+    private async void OnVerifyPhotoArchivesClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button)
+        {
+            return;
+        }
+
+        button.IsEnabled = false;
+        try
+        {
+            ViewModel.PhotoArchiveStatus = "正在校验归档包…";
+            var result = await Task.Run(() => PhotoArchiveService.Instance.VerifyArchivesAsync());
+
+            if (result.Checked == 0)
+            {
+                ViewModel.PhotoArchiveStatus = "还没有已归档的照片可校验。";
+            }
+            else
+            {
+                var summary = $"校验完成：共 {result.Checked} 张，通过 {result.Ok} 张，异常 {result.Failed} 张。";
+                if (result.Issues.Count > 0)
+                {
+                    summary += $" {string.Join("；", result.Issues.Take(3))}";
+                }
+
+                ViewModel.PhotoArchiveStatus = summary;
+            }
+        }
+        catch (Exception ex)
+        {
+            ViewModel.PhotoArchiveStatus = $"校验异常：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    /// <summary>刷新存储占用统计。</summary>
+    /// <param name="sender">「刷新统计」按钮。</param>
+    /// <param name="e">路由事件参数。</param>
+    private async void OnRefreshPhotoStatsClick(object sender, RoutedEventArgs e) => await RefreshPhotoStatsAsync();
+
+    /// <summary>
+    /// 在后台线程统计四类目录占用，避免网络盘/外置盘枚举卡住界面；
+    /// 统计结果回到 UI 线程后再写入绑定属性（x:Bind 跨线程更新会抛 RPC_E_WRONG_THREAD）。
+    /// </summary>
+    private async Task RefreshPhotoStatsAsync()
+    {
+        var text = await Task.Run(ViewModel.BuildPhotoStorageStatsText);
+        ViewModel.PhotoStorageStatsText = text;
     }
 }
 

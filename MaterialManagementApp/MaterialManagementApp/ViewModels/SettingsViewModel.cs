@@ -343,6 +343,85 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private string _watermarkRootPath = string.Empty;
 
+    // ==================== 图片归档与空间优化 ====================
+
+    /// <summary>归档包根目录（可指向外置盘 / 云同步目录）；留空表示用归档根下的 Photos\archive。</summary>
+    [ObservableProperty]
+    private string _photoArchiveRootPath = string.Empty;
+
+    /// <summary>归档包镜像目录（云盘私有目录 / 外置盘）；留空表示不镜像。</summary>
+    [ObservableProperty]
+    private string _photoCloudMirrorPath = string.Empty;
+
+    /// <summary>本地原图保留天数文本（默认 90，1~3650）；保存时解析，非法值拒绝保存。</summary>
+    [ObservableProperty]
+    private string _photoKeepOriginalDaysText = "90";
+
+    /// <summary>安全开关：勾选后永不自动删除原图。</summary>
+    [ObservableProperty]
+    private bool _photoKeepOriginalAlways;
+
+    /// <summary>归档包是否加密。</summary>
+    [ObservableProperty]
+    private bool _photoArchiveEncryptEnabled;
+
+    /// <summary>归档包加密口令（内存明文，落盘由配置文件 DPAPI 加密）。</summary>
+    [ObservableProperty]
+    private string _photoArchivePassword = string.Empty;
+
+    /// <summary>存储占用统计展示文本（缩略图 / 压缩图 / 归档包 / 原图四类）。</summary>
+    [ObservableProperty]
+    private string _photoStorageStatsText = "尚未统计";
+
+    /// <summary>归档 / 清理 / 校验操作的结果提示。</summary>
+    [ObservableProperty]
+    private string _photoArchiveStatus = string.Empty;
+
+    /// <summary>
+    /// 统计四类目录占用并生成展示文本。
+    /// 只做计算、不写界面属性：调用方可放到后台线程执行，再把返回值赋给
+    /// <see cref="PhotoStorageStatsText"/>（x:Bind 必须在 UI 线程更新，否则会抛 RPC_E_WRONG_THREAD）。
+    /// </summary>
+    /// <returns>可直接展示的统计文本。</returns>
+    public string BuildPhotoStorageStatsText()
+    {
+        try
+        {
+            var stats = PhotoArchiveService.Instance.GetStorageStats();
+            return
+                $"照片索引 {stats.PhotoCount} 张（待归档 {stats.PendingArchiveCount} · 已校验 {stats.VerifiedCount} · 失败 {stats.FailedCount}）\n" +
+                $"原图 {stats.OriginalCount} 张，{FormatBytes(stats.OriginalBytes)}\n" +
+                $"缩略图 {stats.ThumbCount} 个，{FormatBytes(stats.ThumbBytes)}\n" +
+                $"压缩图 {stats.WebCount} 个，{FormatBytes(stats.WebBytes)}\n" +
+                $"归档包 {stats.ArchivePackageCount} 个，{FormatBytes(stats.ArchiveBytes)}";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "读取照片存储占用统计失败。");
+            return $"统计失败：{UserErrorText.Describe(ex)}";
+        }
+    }
+
+    /// <summary>把字节数格式化为易读文本（供设置页与归档提示共用）。</summary>
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return $"{bytes} B";
+        }
+
+        double value = bytes;
+        string[] units = { "KB", "MB", "GB", "TB" };
+        var index = -1;
+        while (value >= 1024 && index < units.Length - 1)
+        {
+            value /= 1024;
+            index++;
+        }
+
+        return $"{value:0.##} {units[index]}";
+    }
+
     /// <summary>高德地图 JS API Key（工作台施工进度地图使用）。</summary>
     [ObservableProperty]
     private string _amapJsApiKey = string.Empty;
@@ -480,6 +559,12 @@ public partial class SettingsViewModel : ObservableObject
             BackupRetentionCount = settings.BackupRetentionCount;
             RefreshLastBackupTime();
             WatermarkRootPath = settings.WatermarkRootPath ?? string.Empty;
+            PhotoArchiveRootPath = settings.PhotoArchiveRootPath ?? string.Empty;
+            PhotoCloudMirrorPath = settings.PhotoCloudMirrorPath ?? string.Empty;
+            PhotoKeepOriginalDaysText = settings.PhotoKeepOriginalDays.ToString();
+            PhotoKeepOriginalAlways = settings.PhotoKeepOriginalAlways;
+            PhotoArchiveEncryptEnabled = settings.PhotoArchiveEncryptEnabled;
+            PhotoArchivePassword = settings.PhotoArchivePassword ?? string.Empty;
             AmapJsApiKey = settings.AmapJsApiKey ?? string.Empty;
             AmapSecurityCode = settings.AmapSecurityCode ?? string.Empty;
             ProjectDeptName = settings.ProjectDeptName ?? string.Empty;
@@ -576,6 +661,24 @@ public partial class SettingsViewModel : ObservableObject
             return;
         }
 
+        // 原图保留天数：留空回退默认 90 天；非整数或超出 1~3650 拒绝保存，避免「0 天」把原图立刻删掉
+        if (!TryParseLimit(PhotoKeepOriginalDaysText, out var photoKeepDays, out var photoDaysError))
+        {
+            StatusMessage = $"原图保留天数无效，已取消保存：{photoDaysError}";
+            return;
+        }
+
+        if (photoKeepDays == 0)
+        {
+            photoKeepDays = 90;
+        }
+
+        if (photoKeepDays < 1 || photoKeepDays > 3650)
+        {
+            StatusMessage = "原图保留天数必须在 1 - 3650 之间，已取消保存。";
+            return;
+        }
+
         try
         {
             var settings = SettingsService.Instance.Settings;
@@ -610,6 +713,12 @@ public partial class SettingsViewModel : ObservableObject
 
             settings.BackupRetentionCount = Math.Max(1, BackupRetentionCount);
             settings.WatermarkRootPath = (WatermarkRootPath ?? string.Empty).Trim();
+            settings.PhotoArchiveRootPath = (PhotoArchiveRootPath ?? string.Empty).Trim();
+            settings.PhotoCloudMirrorPath = (PhotoCloudMirrorPath ?? string.Empty).Trim();
+            settings.PhotoKeepOriginalDays = photoKeepDays;
+            settings.PhotoKeepOriginalAlways = PhotoKeepOriginalAlways;
+            settings.PhotoArchiveEncryptEnabled = PhotoArchiveEncryptEnabled;
+            settings.PhotoArchivePassword = (PhotoArchivePassword ?? string.Empty).Trim();
             settings.AmapJsApiKey = (AmapJsApiKey ?? string.Empty).Trim();
             settings.AmapSecurityCode = (AmapSecurityCode ?? string.Empty).Trim();
             settings.ArchiveRootPath = archiveRoot;
@@ -926,6 +1035,45 @@ public partial class SettingsViewModel : ObservableObject
         catch (Exception ex)
         {
             StatusMessage = $"打开归档目录失败：{ex.Message}";
+        }
+    }
+
+    /// <summary>选择照片归档包根目录（可指向外置盘 / 云同步目录）。</summary>
+    [RelayCommand]
+    private async Task BrowsePhotoArchiveRootFolderAsync()
+    {
+        var picker = new FolderPicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+        };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(
+            picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!));
+
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is null)
+        {
+            return;
+        }
+
+        PhotoArchiveRootPath = folder.Path;
+        PhotoArchiveStatus = "已选择归档包根目录，点击页面底部「保存」后生效。";
+    }
+
+    /// <summary>打开当前生效的归档包目录（不存在时先创建）。</summary>
+    [RelayCommand]
+    private void OpenPhotoArchiveFolder()
+    {
+        try
+        {
+            var root = PhotoArchiveService.Instance.CurrentPackageRoot;
+            Directory.CreateDirectory(root);
+            OpenFolder(root);
+            PhotoArchiveStatus = $"已打开归档包目录：{root}";
+        }
+        catch (Exception ex)
+        {
+            PhotoArchiveStatus = $"打开归档包目录失败：{ex.Message}";
         }
     }
 

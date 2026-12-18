@@ -302,10 +302,14 @@ namespace MaterialManagementApp
             // 水印相机照片自动扫描：未配置根目录或目录不存在时内部直接返回，不影响启动
             WatermarkScannerService.Instance.Start();
 
+            // 照片归档与生命周期：启动 3 分钟后首次执行，之后每 6 小时归档 + 校验 + 清理（安全开关优先）
+            PhotoArchiveService.Instance.StartAutoSchedule();
+
             // 正常退出时释放单实例资源并冲刷缓冲，确保最后的日志落盘、不遗留任何进程相关对象
             _window.Closed += (_, _) =>
             {
                 WatermarkScannerService.Instance.Stop();
+                PhotoArchiveService.Instance.StopAutoSchedule();
                 ShutdownSingleInstanceGuard();
                 _logger.LogInformation("应用正常退出，版本=v{Version}。", typeof(App).Assembly.GetName().Version);
                 Serilog.Log.CloseAndFlush();

@@ -71,9 +71,34 @@ public static class AppPaths
     /// <param name="archiveRoot">归档根目录绝对路径。</param>
     public static string ExportsDir(string archiveRoot) => Path.Combine(archiveRoot, "Exports");
 
-    /// <summary>归档根下的扫描照片目录：&lt;归档根&gt;\ScanPhotos（本轮只创建，不启用）。</summary>
+    /// <summary>归档根下的扫描照片目录：&lt;归档根&gt;\ScanPhotos（历史目录，保留兼容）。</summary>
     /// <param name="archiveRoot">归档根目录绝对路径。</param>
     public static string ScanPhotosDir(string archiveRoot) => Path.Combine(archiveRoot, "ScanPhotos");
+
+    /// <summary>水印照片目录：&lt;归档根&gt;\Photos，其下分 thumbs / web / archive。</summary>
+    /// <param name="archiveRoot">归档根目录绝对路径。</param>
+    public static string PhotosDir(string archiveRoot) => Path.Combine(archiveRoot, "Photos");
+
+    /// <summary>缩略图根目录：&lt;归档根&gt;\Photos\thumbs（长边约 384px，长期保留）。</summary>
+    /// <param name="archiveRoot">归档根目录绝对路径。</param>
+    public static string PhotoThumbsDir(string archiveRoot) => Path.Combine(PhotosDir(archiveRoot), "thumbs");
+
+    /// <summary>Web 压缩图根目录：&lt;归档根&gt;\Photos\web（长边约 2200px，长期保留）。</summary>
+    /// <param name="archiveRoot">归档根目录绝对路径。</param>
+    public static string PhotoWebDir(string archiveRoot) => Path.Combine(PhotosDir(archiveRoot), "web");
+
+    /// <summary>本地归档包根目录：&lt;归档根&gt;\Photos\archive（未单独配置归档目录时使用）。</summary>
+    /// <param name="archiveRoot">归档根目录绝对路径。</param>
+    public static string PhotoArchiveDir(string archiveRoot) => Path.Combine(PhotosDir(archiveRoot), "archive");
+
+    /// <summary>缩略图 / 压缩图按哈希前两位分桶的子目录，避免单目录堆几万个文件。</summary>
+    /// <param name="root">thumbs 或 web 根目录。</param>
+    /// <param name="sha256">原图哈希（小写十六进制）。</param>
+    public static string PhotoBucketDir(string root, string sha256)
+    {
+        var bucket = sha256.Length >= 2 ? sha256[..2] : "00";
+        return Path.Combine(root, bucket);
+    }
 
     /// <summary>某类导入文件的日期目录：Imports\&lt;类别&gt;\yyyyMMdd。</summary>
     /// <param name="archiveRoot">归档根目录绝对路径。</param>
@@ -97,7 +122,8 @@ public static class AppPaths
 
     /// <summary>
     /// 创建归档结构与本机缓存目录（只建空目录，不清空已有内容）：
-    /// Imports / Exports / ScanPhotos 位于归档根，OcrCache / Temp 位于本机应用数据根。
+    /// Imports / Exports / ScanPhotos / Photos（thumbs、web、archive）位于归档根，
+    /// OcrCache / Temp 位于本机应用数据根。
     /// 单个目录创建失败不抛出：调用方继续尝试其余目录，失败原因由上层日志记录。
     /// </summary>
     /// <param name="archiveRoot">当前生效的归档根目录绝对路径。</param>
@@ -109,6 +135,9 @@ public static class AppPaths
             ImportsDir(archiveRoot),
             ExportsDir(archiveRoot),
             ScanPhotosDir(archiveRoot),
+            PhotoThumbsDir(archiveRoot),
+            PhotoWebDir(archiveRoot),
+            PhotoArchiveDir(archiveRoot),
             OcrCacheDir,
             TempDir
         };

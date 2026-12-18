@@ -391,13 +391,10 @@ public sealed partial class DashboardPage : Page
                 Content = timeline
             });
 
-            // 照片缩略图：点击把下方预览区切换为该图（同一弹窗内放大，不再嵌套第二个 ContentDialog）
-            var photos = history
-                .Select(item => item.SourceFilePath)
-                .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(4)
-                .ToList();
+            // 照片缩略图：优先走图片索引里的 thumbs（长边 384，读小图不碰原图）；
+            // 没有索引时回退历史记录的 SourceFilePath（兼容升级前的旧数据）。
+            // 点击放大优先用 web 压缩图；web 缺失且原图已清理时，按图片 ID 从归档包按需恢复。
+            var photos = LoadSitePhotos(siteName, 4, history);
 
             var preview = new Image
             {
@@ -417,12 +414,22 @@ public sealed partial class DashboardPage : Page
                         Width = 92,
                         Height = 68,
                         Stretch = Stretch.UniformToFill,
-                        Source = LoadBitmap(photo, 160)
+                        Source = LoadBitmap(photo.ThumbPath, 160)
                     };
-                    image.Tapped += (_, _) =>
+                    image.Tapped += async (_, _) =>
                     {
-                        preview.Source = LoadBitmap(photo, 800);
-                        preview.Visibility = Visibility.Visible;
+                        var path = photo.WebPath;
+                        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                        {
+                            // 原图已被生命周期清理：从归档包解出临时副本再预览
+                            path = await PhotoArchiveService.Instance.RestoreOriginalAsync(photo.PhotoId);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(path))
+                        {
+                            preview.Source = LoadBitmap(path, 2200);
+                            preview.Visibility = Visibility.Visible;
+                        }
                     };
                     thumbRow.Children.Add(new Border
                     {
@@ -529,6 +536,81 @@ public sealed partial class DashboardPage : Page
         }
 
         return new SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 116, 139));
+    }
+
+    /// <summary>详情弹窗中的一张照片：图片 ID + 缩略图路径 + Web 压缩图路径。</summary>
+    /// <param name="PhotoId">WatermarkPhoto.Id，用于按需从归档包恢复原图。</param>
+    /// <param name="ThumbPath">缩略图路径（不存在时回退压缩图或原图）。</param>
+    /// <param name="WebPath">Web 压缩图路径；为空表示需要按需恢复。</param>
+    private sealed record SitePhotoThumb(int PhotoId, string ThumbPath, string WebPath);
+
+    /// <summary>
+    /// 读取工点最近 14 天的照片（按图片 ID 索引）。索引缺失时回退旧的 SourceFilePath，
+    /// 保证升级前已入库的照片仍能显示。
+    /// </summary>
+    private static List<SitePhotoThumb> LoadSitePhotos(
+        string siteName, int limit, IReadOnlyList<SiteProgressDaily> history)
+    {
+        var result = new List<SitePhotoThumb>();
+        try
+        {
+            var since = DateTime.Today.AddDays(-14).ToString("yyyy-MM-dd");
+            foreach (var photo in DatabaseService.Instance.GetWatermarkPhotosBySite(siteName, since, limit * 2))
+            {
+                var thumb = FirstExistingPath(
+                    photo.ThumbPath,
+                    photo.WebPath,
+                    photo.HasOriginal ? photo.OriginalPath : string.Empty);
+                if (thumb.Length == 0)
+                {
+                    continue;
+                }
+
+                result.Add(new SitePhotoThumb(photo.Id, thumb, photo.WebPath));
+                if (result.Count >= limit)
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[DashboardPage] 读取照片索引失败：{ex.Message}");
+        }
+
+        if (result.Count > 0)
+        {
+            return result;
+        }
+
+        // 兼容旧数据：升级前入库的照片没有索引，只有 SiteProgressDaily.SourceFilePath
+        if (history is not null)
+        {
+            foreach (var path in history
+                         .Select(item => item.SourceFilePath)
+                         .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                         .Distinct(StringComparer.OrdinalIgnoreCase)
+                         .Take(limit))
+            {
+                result.Add(new SitePhotoThumb(0, path, path));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>返回第一个存在的文件路径；都不存在时返回空串。</summary>
+    private static string FirstExistingPath(params string[] candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return string.Empty;
     }
 
     /// <summary>从本地文件加载图片为 BitmapImage；失败返回 null（缩略图位置留空，不影响面板）。</summary>

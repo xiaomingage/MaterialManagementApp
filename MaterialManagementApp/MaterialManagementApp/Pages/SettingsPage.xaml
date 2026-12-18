@@ -584,6 +584,84 @@
                         TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
+            <!-- 图片归档与空间优化（水印照片：缩略图 / 压缩图 / 归档包 / 生命周期） -->
+            <Border
+                x:Name="SecPhotoArchive"
+                Style="{StaticResource StatCardBorderStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="图片归档与空间优化" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <TextBlock
+                        Text="水印照片入库时会生成两档压缩图：thumbs（长边 384，列表与气泡用）与 web（长边 2200、质量 82，详情预览用，保证水印文字可读）。原图按月 + 工点打包进归档包，数据库只存元数据与路径，不存图片二进制。缩略图、压缩图与索引长期保留，只有「归档校验通过且超过保留天数」的本地原图才会被清理。"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <TextBox
+                        Header="归档包根目录（留空用归档根\Photos\archive；可指向外置盘 / 云同步目录）"
+                        MaxWidth="560"
+                        HorizontalAlignment="Left"
+                        Text="{x:Bind ViewModel.PhotoArchiveRootPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        PlaceholderText="{x:Bind ViewModel.DefaultArchiveRootHint, Mode=OneTime}" />
+                    <TextBox
+                        Header="归档包镜像目录（云盘私有目录 / 外置盘，留空不镜像）"
+                        MaxWidth="560"
+                        HorizontalAlignment="Left"
+                        Text="{x:Bind ViewModel.PhotoCloudMirrorPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="浏览归档目录…" Command="{x:Bind ViewModel.BrowsePhotoArchiveRootFolderCommand}" />
+                        <Button Content="打开归档目录" Command="{x:Bind ViewModel.OpenPhotoArchiveFolderCommand}" />
+                    </StackPanel>
+
+                    <TextBox
+                        Header="本地原图保留天数（1 - 3650，默认 90）"
+                        Width="240"
+                        HorizontalAlignment="Left"
+                        InputScope="Number"
+                        Text="{x:Bind ViewModel.PhotoKeepOriginalDaysText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <CheckBox
+                        Content="不自动删除原图（安全开关：只归档、不清理）"
+                        IsChecked="{x:Bind ViewModel.PhotoKeepOriginalAlways, Mode=TwoWay}" />
+                    <CheckBox
+                        Content="归档包加密（AES-256，需设置口令）"
+                        IsChecked="{x:Bind ViewModel.PhotoArchiveEncryptEnabled, Mode=TwoWay}" />
+                    <PasswordBox
+                        Header="归档包加密口令"
+                        MaxWidth="420"
+                        HorizontalAlignment="Left"
+                        Password="{x:Bind ViewModel.PhotoArchivePassword, Mode=TwoWay}" />
+                    <TextBlock
+                        Text="隐私说明：口令经 Windows DPAPI 加密后保存在本机配置文件中，不会上传；加密包必须用同一台电脑的同一 Windows 账号解包。镜像目录请填云盘的私有目录（或私有桶的本地同步目录），不要填公开共享目录。"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <TextBlock Text="存储占用" FontWeight="SemiBold" />
+                    <TextBlock
+                        Text="{x:Bind ViewModel.PhotoStorageStatsText, Mode=OneWay}"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            Content="立即归档"
+                            Click="OnArchivePhotosNowClick"
+                            Style="{ThemeResource AccentButtonStyle}" />
+                        <Button Content="立即清理" Click="OnCleanupPhotosNowClick" />
+                        <Button Content="校验归档" Click="OnVerifyPhotoArchivesClick" />
+                        <Button Content="刷新统计" Click="OnRefreshPhotoStatsClick" />
+                    </StackPanel>
+                    <TextBlock
+                        Text="{x:Bind ViewModel.PhotoArchiveStatus, Mode=OneWay}"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        Text="删除原图前会重新读取归档包条目并比对 SHA256，不一致一律保留；归档或校验失败会写 Error 日志并在上面的提示里列出。归档包按「月份\工点名_时间戳.zip」组织，可随时用资源管理器手工解包核查。"
+                        Style="{ThemeResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
             <!-- 日志目录（位置固定，只提供打开按钮） -->
             <Border
                 x:Name="SecLogs"

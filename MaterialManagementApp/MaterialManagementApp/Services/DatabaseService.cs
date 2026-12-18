@@ -272,6 +272,35 @@ CREATE TABLE IF NOT EXISTS WatermarkScannedFile (
     Message TEXT NOT NULL DEFAULT '',
     ProcessedAt TEXT NOT NULL DEFAULT '');
 
+-- 水印照片索引：只存元数据与路径，绝不存图片二进制。
+-- 缩略图 / 压缩图 / 原图归档包都在磁盘上，业务页面按 Id 取对应路径加载。
+CREATE TABLE IF NOT EXISTS WatermarkPhoto (
+    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+    Sha256 TEXT NOT NULL DEFAULT '',
+    FileName TEXT NOT NULL DEFAULT '',
+    OriginalPath TEXT NOT NULL DEFAULT '',
+    OriginalSize INTEGER NOT NULL DEFAULT 0,
+    Width INTEGER NOT NULL DEFAULT 0,
+    Height INTEGER NOT NULL DEFAULT 0,
+    ShotAt TEXT NOT NULL DEFAULT '',
+    SiteName TEXT NOT NULL DEFAULT '',
+    Category TEXT NOT NULL DEFAULT '',
+    SiteProgressId INTEGER NOT NULL DEFAULT 0,
+    OcrText TEXT NOT NULL DEFAULT '',
+    ThumbPath TEXT NOT NULL DEFAULT '',
+    WebPath TEXT NOT NULL DEFAULT '',
+    ArchivePath TEXT NOT NULL DEFAULT '',
+    ArchiveEntry TEXT NOT NULL DEFAULT '',
+    ArchiveState TEXT NOT NULL DEFAULT 'Pending',
+    IsOriginalDeleted INTEGER NOT NULL DEFAULT 0,
+    CreatedAt TEXT NOT NULL DEFAULT '',
+    UpdatedAt TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS UX_WatermarkPhoto_Sha256 ON WatermarkPhoto(Sha256);
+CREATE INDEX IF NOT EXISTS IX_WatermarkPhoto_SiteProgress ON WatermarkPhoto(SiteProgressId);
+CREATE INDEX IF NOT EXISTS IX_WatermarkPhoto_ShotAt ON WatermarkPhoto(ShotAt);
+CREATE INDEX IF NOT EXISTS IX_WatermarkPhoto_State ON WatermarkPhoto(ArchiveState, IsOriginalDeleted);
+
 -- 工点人工状态覆盖（已完工 / 复工）：工点无独立主数据表，SiteKey 与 SiteProgressDaily.SiteName 一致
 CREATE TABLE IF NOT EXISTS SiteStatusOverride (
     SiteKey TEXT PRIMARY KEY,
@@ -990,6 +1019,197 @@ CREATE TABLE IF NOT EXISTS SiteStatusOverride (
         command.Parameters.AddWithValue("@message", message ?? string.Empty);
         command.Parameters.AddWithValue("@processedAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
         command.ExecuteNonQuery();
+    }
+
+    // ==================== 水印照片索引（缩略图 / 压缩图 / 归档） ====================
+
+    /// <summary>按 SHA256 查询已入库照片，用于扫描时去重。</summary>
+    /// <param name="sha256">原图 SHA256（小写十六进制）。</param>
+    /// <returns>已存在的照片索引；不存在时返回 null。</returns>
+    public WatermarkPhoto? FindWatermarkPhotoBySha(string sha256)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+        {
+            return null;
+        }
+
+        var rows = Query<WatermarkPhoto>(
+            "SELECT * FROM WatermarkPhoto WHERE Sha256 = @sha LIMIT 1;",
+            new Dictionary<string, object?> { ["@sha"] = sha256.Trim() });
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
+    /// <summary>插入一条照片索引（只存元数据与路径，不写图片二进制）。</summary>
+    /// <param name="photo">待插入的照片索引。</param>
+    /// <returns>新记录主键；获取失败时返回 0。</returns>
+    public int InsertWatermarkPhoto(WatermarkPhoto photo)
+    {
+        ArgumentNullException.ThrowIfNull(photo);
+
+        var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        using var connection = CreateConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO WatermarkPhoto
+                (Sha256, FileName, OriginalPath, OriginalSize, Width, Height, ShotAt, SiteName, Category,
+                 SiteProgressId, OcrText, ThumbPath, WebPath, ArchivePath, ArchiveEntry, ArchiveState,
+                 IsOriginalDeleted, CreatedAt, UpdatedAt)
+            VALUES
+                (@sha, @fileName, @originalPath, @size, @width, @height, @shotAt, @siteName, @category,
+                 @siteProgressId, @ocrText, @thumbPath, @webPath, @archivePath, @archiveEntry, @archiveState,
+                 0, @createdAt, @updatedAt);
+            SELECT last_insert_rowid();
+            """;
+        command.Parameters.AddWithValue("@sha", photo.Sha256 ?? string.Empty);
+        command.Parameters.AddWithValue("@fileName", photo.FileName ?? string.Empty);
+        command.Parameters.AddWithValue("@originalPath", photo.OriginalPath ?? string.Empty);
+        command.Parameters.AddWithValue("@size", photo.OriginalSize);
+        command.Parameters.AddWithValue("@width", photo.Width);
+        command.Parameters.AddWithValue("@height", photo.Height);
+        command.Parameters.AddWithValue("@shotAt", photo.ShotAt ?? string.Empty);
+        command.Parameters.AddWithValue("@siteName", photo.SiteName ?? string.Empty);
+        command.Parameters.AddWithValue("@category", photo.Category ?? string.Empty);
+        command.Parameters.AddWithValue("@siteProgressId", photo.SiteProgressId);
+        command.Parameters.AddWithValue("@ocrText", photo.OcrText ?? string.Empty);
+        command.Parameters.AddWithValue("@thumbPath", photo.ThumbPath ?? string.Empty);
+        command.Parameters.AddWithValue("@webPath", photo.WebPath ?? string.Empty);
+        command.Parameters.AddWithValue("@archivePath", photo.ArchivePath ?? string.Empty);
+        command.Parameters.AddWithValue("@archiveEntry", photo.ArchiveEntry ?? string.Empty);
+        command.Parameters.AddWithValue(
+            "@archiveState",
+            string.IsNullOrWhiteSpace(photo.ArchiveState) ? PhotoArchiveStates.Pending : photo.ArchiveState);
+        command.Parameters.AddWithValue(
+            "@createdAt", string.IsNullOrWhiteSpace(photo.CreatedAt) ? now : photo.CreatedAt);
+        command.Parameters.AddWithValue("@updatedAt", now);
+
+        var result = command.ExecuteScalar();
+        var id = result is long value ? (int)value : 0;
+        photo.Id = id;
+        return id;
+    }
+
+    /// <summary>按工点查询最近若干天的照片索引（含缩略图与压缩图路径），供业务页面按图片 ID 加载。</summary>
+    /// <param name="siteName">工点名。</param>
+    /// <param name="sinceDate">起始日期（yyyy-MM-dd，含当天）。</param>
+    /// <param name="limit">最多返回条数。</param>
+    /// <returns>按拍摄时间倒序的照片索引。</returns>
+    public List<WatermarkPhoto> GetWatermarkPhotosBySite(string siteName, string sinceDate, int limit = 8)
+    {
+        return Query<WatermarkPhoto>(
+            """
+            SELECT * FROM WatermarkPhoto
+            WHERE SiteName = @site AND ShotAt >= @since
+            ORDER BY ShotAt DESC, Id DESC
+            LIMIT @limit;
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@site"] = siteName,
+                ["@since"] = sinceDate,
+                ["@limit"] = Math.Clamp(limit, 1, 200)
+            });
+    }
+
+    /// <summary>按归档状态查询照片（待归档 / 已归档 / 校验失败）。</summary>
+    /// <param name="archiveState">归档状态常量，见 <see cref="PhotoArchiveStates"/>。</param>
+    /// <param name="limit">最多返回条数。</param>
+    /// <returns>照片索引列表。</returns>
+    public List<WatermarkPhoto> GetWatermarkPhotosByArchiveState(string archiveState, int limit = 500)
+    {
+        return Query<WatermarkPhoto>(
+            "SELECT * FROM WatermarkPhoto WHERE ArchiveState = @state ORDER BY Id LIMIT @limit;",
+            new Dictionary<string, object?>
+            {
+                ["@state"] = archiveState,
+                ["@limit"] = Math.Clamp(limit, 1, 5000)
+            });
+    }
+
+    /// <summary>查询归档包内条目哈希校验通过、且原图仍在磁盘上的过期照片。</summary>
+    /// <param name="shotAtCutoff">拍摄时间上限（yyyy-MM-dd），早于该日期的照片视为过期。</param>
+    /// <param name="limit">最多返回条数。</param>
+    /// <returns>可清理原图的照片索引。</returns>
+    public List<WatermarkPhoto> GetExpiredArchivedPhotos(string shotAtCutoff, int limit = 500)
+    {
+        return Query<WatermarkPhoto>(
+            """
+            SELECT * FROM WatermarkPhoto
+            WHERE ArchiveState = @verified
+              AND IsOriginalDeleted = 0
+              AND ShotAt <> ''
+              AND ShotAt < @cutoff
+            ORDER BY ShotAt
+            LIMIT @limit;
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@verified"] = PhotoArchiveStates.Verified,
+                ["@cutoff"] = shotAtCutoff,
+                ["@limit"] = Math.Clamp(limit, 1, 5000)
+            });
+    }
+
+    /// <summary>更新照片的归档结果（归档包路径、包内条目名与状态）。</summary>
+    /// <param name="id">照片主键。</param>
+    /// <param name="archivePath">归档包绝对路径。</param>
+    /// <param name="archiveEntry">包内条目名。</param>
+    /// <param name="archiveState">新状态（<see cref="PhotoArchiveStates"/>）。</param>
+    public void UpdateWatermarkPhotoArchive(int id, string archivePath, string archiveEntry, string archiveState)
+    {
+        using var connection = CreateConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE WatermarkPhoto
+            SET ArchivePath = @path, ArchiveEntry = @entry, ArchiveState = @state, UpdatedAt = @updatedAt
+            WHERE Id = @id;
+            """;
+        command.Parameters.AddWithValue("@path", archivePath ?? string.Empty);
+        command.Parameters.AddWithValue("@entry", archiveEntry ?? string.Empty);
+        command.Parameters.AddWithValue("@state", archiveState ?? PhotoArchiveStates.Pending);
+        command.Parameters.AddWithValue("@updatedAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        command.Parameters.AddWithValue("@id", id);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>标记某张照片的本地原图已清理（归档校验通过后才会调用）。</summary>
+    /// <param name="id">照片主键。</param>
+    public void MarkWatermarkPhotoOriginalDeleted(int id)
+    {
+        using var connection = CreateConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "UPDATE WatermarkPhoto SET IsOriginalDeleted = 1, UpdatedAt = @updatedAt WHERE Id = @id;";
+        command.Parameters.AddWithValue("@updatedAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        command.Parameters.AddWithValue("@id", id);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>统计照片数量。</summary>
+    /// <param name="archiveState">指定归档状态；为空表示不限。</param>
+    /// <returns>满足条件的行数。</returns>
+    public long CountWatermarkPhotos(string? archiveState = null)
+    {
+        if (string.IsNullOrWhiteSpace(archiveState))
+        {
+            return ExecuteScalarCount("SELECT COUNT(*) FROM WatermarkPhoto;");
+        }
+
+        return ExecuteScalarCount(
+            "SELECT COUNT(*) FROM WatermarkPhoto WHERE ArchiveState = @state;",
+            new Dictionary<string, object?> { ["@state"] = archiveState });
+    }
+
+    /// <summary>统计仍在磁盘上的原图张数与总字节数（原始文件体积，用于存储占用展示）。</summary>
+    /// <returns>张数与字节数。</returns>
+    public (int Count, long Bytes) GetOriginalFootprint()
+    {
+        var count = (int)ExecuteScalarCount(
+            "SELECT COUNT(*) FROM WatermarkPhoto WHERE IsOriginalDeleted = 0;");
+        var bytes = ExecuteScalarCount(
+            "SELECT COALESCE(SUM(OriginalSize), 0) FROM WatermarkPhoto WHERE IsOriginalDeleted = 0;");
+        return (count, bytes);
     }
 
     /// <summary>把一行 SiteProgressDaily 查询结果映射为实体（类别列存枚举名，非数值）。</summary>

@@ -35,6 +35,9 @@ public sealed class WatermarkScannerService : IDisposable
     /// <summary>文件落地后的等待时间，避免相册同步过程中读到半张图。</summary>
     private static readonly TimeSpan FileSettleDelay = TimeSpan.FromSeconds(3);
 
+    /// <summary>定时复扫间隔：兜底 FileSystemWatcher 可能丢失的事件。</summary>
+    private static readonly TimeSpan RescanInterval = TimeSpan.FromMinutes(10);
+
     /// <summary>支持的图片扩展名。</summary>
     private static readonly string[] ImageExtensions = { ".jpg", ".jpeg", ".png" };
 
@@ -192,6 +195,7 @@ public sealed class WatermarkScannerService : IDisposable
             }
 
             _ = Task.Run(() => FullScan(root, cts.Token), cts.Token);
+            _ = Task.Run(() => PeriodicScanLoopAsync(root, cts.Token), cts.Token);
             Logger.LogInformation("水印图片自动扫描已启动，根目录：{Path}", root);
         }
     }
@@ -331,6 +335,22 @@ public sealed class WatermarkScannerService : IDisposable
                     continue;
                 }
 
+                // 已处理（且大小/修改时间一致）的文件不再入队：定时复扫时避免空转整目录
+                try
+                {
+                    var info = new FileInfo(file);
+                    if (DatabaseService.Instance.IsWatermarkFileProcessed(
+                            file, info.Length, info.LastWriteTimeUtc.Ticks))
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.LogWarning(ex, "读取水印图片信息失败，跳过该文件：{File}", file);
+                    continue;
+                }
+
                 Enqueue(file);
                 count++;
             }
@@ -344,6 +364,30 @@ public sealed class WatermarkScannerService : IDisposable
         catch (Exception ex)
         {
             Logger.LogError(ex, "水印图片全量扫描失败：{Path}", root);
+        }
+    }
+
+    /// <summary>
+    /// 定时复扫兜底：FileSystemWatcher 在网络盘、移动硬盘上可能丢事件，
+    /// 每 <see cref="RescanInterval"/> 主动扫一遍目录，保证「定时扫描收件箱」不依赖监听可靠性。
+    /// </summary>
+    private async Task PeriodicScanLoopAsync(string root, CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(RescanInterval);
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                FullScan(root, token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 服务停止
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "水印图片定时复扫异常退出：{Path}", root);
         }
     }
 
@@ -434,6 +478,16 @@ public sealed class WatermarkScannerService : IDisposable
             return false;
         }
 
+        // ① 内容哈希去重：同一张照片被重复下载、或换目录再拷一份时，只入库一次。
+        //    放在 OCR 之前，重复文件连识别都省掉。
+        var sha256 = await PhotoDerivativeService.Instance.ComputeSha256Async(path, token).ConfigureAwait(false);
+        if (DatabaseService.Instance.FindWatermarkPhotoBySha(sha256) is not null)
+        {
+            DatabaseService.Instance.SaveWatermarkFileState(path, size, ticks, "Duplicate", "内容哈希重复，已跳过");
+            Logger.LogInformation("水印图片内容重复，跳过入库：{File}", path);
+            return false;
+        }
+
         var text = await RecognizeWithRetryAsync(path, token).ConfigureAwait(false);
 
         var shotAt = TryParseShotTime(text);
@@ -463,13 +517,15 @@ public sealed class WatermarkScannerService : IDisposable
         // 下游（聚合、地图、列表）只依赖该结构，不再各自重新解析原图或文件名；新增来源时也只改这一处。
         var siteName = ResolveSiteName(TryParseSiteName(text), path, isLocated, gcjLng, gcjLat);
         var db = DatabaseService.Instance;
+        var siteProgressId = 0;
 
         if (!isLocated)
         {
             // 待定位池：没有经纬度就不上图，但保留记录，避免照片「消失」
-            if (db.FindUnlocatedSiteProgressByFile(path) is null)
+            var unlocated = db.FindUnlocatedSiteProgressByFile(path);
+            if (unlocated is null)
             {
-                db.InsertSiteProgress(new SiteProgressDaily
+                siteProgressId = db.InsertSiteProgress(new SiteProgressDaily
                 {
                     SiteName = siteName,
                     Date = dateText,
@@ -485,13 +541,17 @@ public sealed class WatermarkScannerService : IDisposable
                     IsLocated = false
                 });
             }
+            else
+            {
+                siteProgressId = unlocated.Id;
+            }
         }
         else
         {
             var existing = db.FindSiteProgressAggregate(siteName, dateText, category.ToString());
             if (existing is null)
             {
-                db.InsertSiteProgress(new SiteProgressDaily
+                siteProgressId = db.InsertSiteProgress(new SiteProgressDaily
                 {
                     SiteName = siteName,
                     Date = dateText,
@@ -519,7 +579,41 @@ public sealed class WatermarkScannerService : IDisposable
                     : existing.LastShotAt;
 
                 db.UpdateSiteProgressAggregate(existing.Id, existing.PhotoCount + 1, first, last, path);
+                siteProgressId = existing.Id;
             }
+        }
+
+        // ② 派生图：缩略图（长边 384）+ Web 压缩图（长边 2200、质量 82）。
+        //    失败不阻断入库：此时入库的记录不带缩略图路径，业务页面回退到原图展示。
+        var derivatives = await PhotoDerivativeService.Instance.CreateDerivativesAsync(
+                path, sha256, PhotoArchiveService.Instance.ThumbsRoot, PhotoArchiveService.Instance.WebRoot, token)
+            .ConfigureAwait(false);
+
+        // ③ 照片索引入库：只写元数据与路径，不写图片二进制；SiteProgressId 即业务记录 ID
+        try
+        {
+            db.InsertWatermarkPhoto(new WatermarkPhoto
+            {
+                Sha256 = sha256,
+                FileName = Path.GetFileName(path),
+                OriginalPath = Path.GetFullPath(path),
+                OriginalSize = size,
+                Width = derivatives?.Width ?? 0,
+                Height = derivatives?.Height ?? 0,
+                ShotAt = shotText,
+                SiteName = siteName,
+                Category = category.ToString(),
+                SiteProgressId = siteProgressId,
+                OcrText = Truncate(text, 4000),
+                ThumbPath = derivatives?.ThumbPath ?? string.Empty,
+                WebPath = derivatives?.WebPath ?? string.Empty,
+                ArchiveState = PhotoArchiveStates.Pending
+            });
+        }
+        catch (Exception ex)
+        {
+            // 哈希唯一索引冲突（并发重复扫描）不应打断整批：记 Warning，继续处理下一张
+            Logger.LogWarning(ex, "照片索引写库失败（不影响施工进度记录）：{File}", path);
         }
 
         db.SaveWatermarkFileState(path, size, ticks, "Processed", siteName);
@@ -763,6 +857,17 @@ public sealed class WatermarkScannerService : IDisposable
         }
 
         return SiteProgressCategory.Unknown;
+    }
+
+    /// <summary>截断过长文本：OCR 全文可能上万字，索引里只保留可检索的前若干字符。</summary>
+    private static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        return value.Length <= maxLength ? value : value[..maxLength];
     }
 
     private static bool ContainsAny(string? source, string[] keywords)

@@ -159,6 +159,42 @@ public sealed class AppSettings
     /// </summary>
     public string WatermarkRootPath { get; set; } = string.Empty;
 
+    /// <summary>
+    /// 归档包根目录：原图按月 + 工点打包后的 zip 存放位置，可指向外置盘或云同步目录。
+    /// 为空时落在文件归档根下的 Photos\archive。
+    /// </summary>
+    public string PhotoArchiveRootPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 归档包镜像目录：生成归档包后再复制一份到这里（应填云盘私有目录或外置盘），
+    /// 为空表示不做镜像。本软件不直连对象存储，只写本地/同步目录，私有性由该目录权限保证。
+    /// </summary>
+    public string PhotoCloudMirrorPath { get; set; } = string.Empty;
+
+    /// <summary>本地原图保留天数：归档校验通过且超过该天数才允许清理原图，默认 90 天。</summary>
+    public int PhotoKeepOriginalDays { get; set; } = 90;
+
+    /// <summary>
+    /// 安全开关：为 true 时永不自动删除原图（只归档不清理）。
+    /// 默认 false，但任何一次删除前都会先做归档包哈希校验，校验不过一律保留。
+    /// </summary>
+    public bool PhotoKeepOriginalAlways { get; set; }
+
+    /// <summary>归档包是否加密（AES-256-CBC，口令经 PBKDF2 派生）。</summary>
+    public bool PhotoArchiveEncryptEnabled { get; set; }
+
+    /// <summary>归档包加密口令；内存中始终为明文，落盘时经 DPAPI 加密。</summary>
+    [JsonIgnore]
+    public string PhotoArchivePassword { get; set; } = string.Empty;
+
+    /// <summary>settings.json 中实际序列化的归档口令（字段名不变，值为 dpapi: 密文）。</summary>
+    [JsonPropertyName("PhotoArchivePassword")]
+    public string PhotoArchivePasswordStored
+    {
+        get => ProtectApiKey(PhotoArchivePassword);
+        set => PhotoArchivePassword = UnprotectApiKey(value);
+    }
+
     /// <summary>高德地图 JS API 2.0 的 Key（工作台施工进度地图使用）。</summary>
     public string AmapJsApiKey { get; set; } = string.Empty;
 

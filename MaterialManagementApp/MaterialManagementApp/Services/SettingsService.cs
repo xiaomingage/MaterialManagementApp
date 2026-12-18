@@ -261,6 +261,9 @@ public sealed class SettingsService
         settings.DatabasePath ??= string.Empty;
         settings.ArchiveRootPath ??= string.Empty;
         settings.WatermarkRootPath ??= string.Empty;
+        settings.PhotoArchiveRootPath ??= string.Empty;
+        settings.PhotoCloudMirrorPath ??= string.Empty;
+        settings.PhotoArchivePassword ??= string.Empty;
         settings.AmapJsApiKey ??= string.Empty;
         settings.AmapSecurityCode ??= string.Empty;
         settings.ProjectDeptName ??= string.Empty;
@@ -282,6 +285,17 @@ public sealed class SettingsService
         if (settings.BackupRetentionCount <= 0)
         {
             settings.BackupRetentionCount = 15;
+        }
+
+        // 原图保留天数：非法值回退 90 天，上限 3650 天，避免 0 天导致「刚扫到就删」
+        if (settings.PhotoKeepOriginalDays <= 0)
+        {
+            settings.PhotoKeepOriginalDays = 90;
+        }
+
+        if (settings.PhotoKeepOriginalDays > 3650)
+        {
+            settings.PhotoKeepOriginalDays = 3650;
         }
 
         // 额度上限：负数视为非法（清空为「不显示额度条」）；地图默认值由字段初始化器给出
