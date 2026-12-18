@@ -447,7 +447,7 @@
                         Text="{x:Bind ViewModel.AmapSecurityCode, Mode=TwoWay}"
                         ToolTipService.ToolTip="会在地图脚本加载前注入；为空会导致高德鉴权失败（INVALID_USER_SCODE）。" />
                     <TextBlock
-                        Text="高德控制台需手工完成：① 申请「Web 端（JS API）」Key（不是 Web 服务）；② 2021 年 12 月后申请的 Key 必须启用安全密钥；③ 若 Key 开启了域名白名单，请加入 https://assets.local（必须带协议）；④ 首次调试可先留空白名单，跑通后再收紧。保存后地图会立即按新配置重新加载，无需重启软件。"
+                        Text="高德控制台需手工完成：① 申请「Web 端（JS API）」Key（不是 Web 服务）；② 2021 年 12 月后申请的 Key 必须启用安全密钥；③ 若 Key 开启了域名白名单，请加入 https://assets.localhost（必须带协议）；④ 首次调试可先留空白名单，跑通后再收紧。保存后地图会立即按新配置重新加载，无需重启软件。"
                         Style="{ThemeResource CaptionTextBlockStyle}"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                         TextWrapping="Wrap" />

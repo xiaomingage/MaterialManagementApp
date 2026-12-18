@@ -2,6 +2,7 @@ using MaterialManagementApp.Common;
 using MaterialManagementApp.Models;
 using MaterialManagementApp.Services;
 using MaterialManagementApp.ViewModels;
+using Microsoft.Extensions.Logging;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -24,6 +25,15 @@ public sealed partial class DashboardPage : Page
 {
     /// <summary>页面视图模型，供 XAML 通过 x:Bind 绑定。</summary>
     public DashboardViewModel ViewModel { get; } = new();
+
+    /// <summary>地图加载耗时写入操作日志，便于对比版本间的加载性能。</summary>
+    private static readonly ILogger Logger = AppLog.CreateLogger<DashboardPage>();
+
+    /// <summary>
+    /// 承载 map.html 的虚拟域名。后缀刻意避开 .local（Windows 会先做 mDNS 解析，每次导航多卡约 2 秒），
+    /// .localhost 由 WebView2 内核直接当本机回环处理，导航耗时约 60ms。
+    /// </summary>
+    private const string MapHost = "assets.localhost";
 
     /// <summary>WebView2 内核是否已初始化（页面生命周期内只初始化一次）。</summary>
     private bool _mapCoreInitialized;
@@ -56,6 +66,17 @@ public sealed partial class DashboardPage : Page
         ViewModel.RefreshConstructionData();
         PushMapData();
         ViewModel.Load();
+
+        // 页面被 Frame 缓存后不再重建，若在设置页改过高德 Key / 安全密钥再返回本页，
+        // SettingsChanged 已经错过，这里按当前已注入的值判断是否需要重新导航
+        var mapSettings = SettingsService.Instance.Settings;
+        if (_mapCoreInitialized
+            && ProgressMap.CoreWebView2 is not null
+            && (!string.Equals((mapSettings.AmapJsApiKey ?? string.Empty).Trim(), _activeMapKey, StringComparison.Ordinal)
+                || !string.Equals((mapSettings.AmapSecurityCode ?? string.Empty).Trim(), _activeMapCode, StringComparison.Ordinal)))
+        {
+            NavigateMap();
+        }
 
         // 后台扫描入库完成后刷新地图；先退订再订阅，避免页面反复导航导致重复触发
         WatermarkScannerService.Instance.ScanCompleted -= OnScanCompleted;
@@ -132,7 +153,7 @@ public sealed partial class DashboardPage : Page
 
     /// <summary>
     /// 地图控件首次加载：初始化 WebView2 内核，映射虚拟域名并载入 map.html。
-    /// 顺序固定为「确保内核 → 开启脚本 → 映射 assets.local → 导航」，映射必须先于导航。
+    /// 顺序固定为「确保内核 → 开启脚本 → 映射 assets.localhost → 导航」，映射必须先于导航。
     /// </summary>
     /// <param name="sender">WebView2 控件。</param>
     /// <param name="e">路由事件参数。</param>
@@ -162,9 +183,12 @@ public sealed partial class DashboardPage : Page
             if (File.Exists(Path.Combine(assetsDir, "map.html")))
             {
                 // 用虚拟域名承载本地模板：高德 JS API 需要正式的 https 来源，
-                // about:blank / file:// 会被域名校验拒绝。若 Key 配置了域名白名单，需加入 https://assets.local。
+                // about:blank / file:// 会被域名校验拒绝。
+                // 域名后缀不能用 .local：Windows 对 .local 会先走 mDNS 解析，
+                // 实测每次导航因此多卡约 2 秒才提交文档；.localhost 由内核直接按本机回环处理，导航约 60ms。
+                // 若 Key 配置了域名白名单，需加入 https://assets.localhost。
                 core.SetVirtualHostNameToFolderMapping(
-                    "assets.local", assetsDir, CoreWebView2HostResourceAccessKind.Allow);
+                    MapHost, assetsDir, CoreWebView2HostResourceAccessKind.Allow);
                 NavigateMap();
             }
             else
@@ -202,7 +226,7 @@ public sealed partial class DashboardPage : Page
 
         // Uri.EscapeDataString 保证密钥中的特殊字符不会破坏查询串；
         // 空值同样保留参数，map.html 据此显示「未配置」提示而不是白屏。
-        var url = "https://assets.local/map.html"
+        var url = "https://" + MapHost + "/map.html"
                   + "?key=" + Uri.EscapeDataString(_activeMapKey)
                   + "&jscode=" + Uri.EscapeDataString(_activeMapCode);
 
@@ -261,7 +285,7 @@ public sealed partial class DashboardPage : Page
     {
         try
         {
-            var message = args.TryGetWebMessageAsString();
+            var message = args.TryGetWebMessageAsString() ?? string.Empty;
             if (string.Equals(message, "map-ready", StringComparison.OrdinalIgnoreCase))
             {
                 _mapPageReady = true;
@@ -274,6 +298,13 @@ public sealed partial class DashboardPage : Page
             if (string.Equals(message, "map-loaded", StringComparison.OrdinalIgnoreCase))
             {
                 UsageStatsService.Instance.RecordMapLoad();
+                return;
+            }
+
+            // 前端回传的加载耗时（文档就绪 / 地图初始化），写入操作日志便于对比各版本加载性能
+            if (message.StartsWith("map-timing:", StringComparison.Ordinal))
+            {
+                Logger.LogInformation("施工进度地图加载耗时：{Timing}", message["map-timing:".Length..]);
                 return;
             }
 

@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>施工进度地图</title>
+    <!-- 提前建立到高德接口域名的连接：JS API 脚本一到就能直接下载，省掉 DNS + TCP + TLS 握手 -->
+    <link rel="preconnect" href="https://webapi.amap.com" crossorigin />
+    <link rel="dns-prefetch" href="https://webapi.amap.com" />
     <style>
         html, body, #map {
             height: 100%;
@@ -207,7 +210,7 @@
             });
 
             // 方式 A：配置只从 URL 查询参数注入，源码内不保存任何 Key 字面量。
-            // C# 侧导航到 https://assets.local/map.html?key=xxx&jscode=yyy
+            // C# 侧导航到 https://assets.localhost/map.html?key=xxx&jscode=yyy
             const query = new URLSearchParams(window.location.search);
             const apiKey = (query.get('key') || '').trim();
             const securityCode = (query.get('jscode') || '').trim();
@@ -265,8 +268,16 @@
                 script.onload = function () {
                     scriptLoading = false;
                     amapReady = true;
+
+                    const initStart = performance.now();
                     initMap();
                     renderSites();
+                    const initCost = performance.now() - initStart;
+
+                    // 文档就绪 + 地图初始化的耗时回传宿主（C# 写操作日志），便于对比各版本的加载性能
+                    const navEntry = performance.getEntriesByType('navigation')[0];
+                    postToHost('map-timing:doc=' + Math.round(navEntry ? navEntry.domContentLoadedEventEnd : 0)
+                        + ' init=' + Math.round(initCost));
 
                     // 地图初始化并成功加载脚本后通知 C# 记一次「地图加载估算」（每月免费额度本地统计用）
                     postToHost('map-loaded');
